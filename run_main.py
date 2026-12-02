@@ -91,3 +91,27 @@ def existing_groups(wcif,authorized,stages,token):
 
     
     return [(f"{name}GroupOverview.pdf",pdfOvierview),(f"{name}Checkinlist.pdf",reglist), (f"{name}QRCodes.pdf", qrCodes), (f"logFile.txt",text_log.getvalue().encode('utf-8')),(f"{name}CompCards.pdf",compPatches),(f"{name}_Blanks.pdf",blanks),(f"{name}Scorecards.{file_extension}",scorecards)]
+
+def clean_wcif(wcif,authorized,stages,token):
+    text_log = io.StringIO()
+
+    people,organizers,delegates = competitorBasicInfo(wcif,False)
+
+    schedule = scheduleBasicInfo(
+            wcif,people,organizers,delegates,1,stages,
+            text_log=text_log,
+            fixed=True,
+            customGroups= {},
+            just1GroupofBigBLD=1)
+
+
+    name = wcif['id']
+    if authorized:
+        cleanAssignmentsWCIF(wcif)
+        cleanChildActivityWCIF(wcif)
+        postWcif(schedule.name,wcif,token,text_log)
+        print('just pushed')
+
+    text_log.seek(0)
+
+    return text_log

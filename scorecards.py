@@ -29,7 +29,7 @@ def CSVForScorecards(scheduleInfo,personInfo,combined):
                 header+=f',{event[0]}'
 
     hCSV = header.split(',')
-    header+='\n'
+    header += '\n' + ','.join(['', ''] + ['2' if event in scheduleInfo.dualEvents else '1' for event in hCSV[2:]]) + '\n'
     # personlist = [val[0] for val in sorted(personInfo.items(),key= lambda x:x[1].id)] # should not be needed, as it should be sorted already
     for person in personInfo:
         pString = str(person) + ',' + str(personInfo[person].id)

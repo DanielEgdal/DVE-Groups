@@ -35,7 +35,9 @@ class Schedule():
         self.subSeqGroupTimes = {} # event+roundnum -> groupnum -> tuple(timeS,timeE)
         self.organizers = None # List of organizers and delegates
         self.delegates = None # List of delegates
-        self.advancements = {} # event -> round -> tuple (type,level)
+        self.participationSources = {} # round ID -> participation source
+        self.registrationCounts = {}
+        self.dualEvents = set()
         self.entire = []
         self.mbldCounter = 0
         self.sideStageEvents = set()
@@ -211,11 +213,11 @@ def advancementCalculation(Type,level,competitorCount,event,text_log):
         return int((level/100) * competitorCount)
     elif Type == "ranking":
         return level
-    elif Type == "attemptResult":
+    elif Type == "resultAchieved":
         text_log.write(f'Dont know how many will get under X for {event[0]}, setting 75% \n')
         return int(competitorCount * 0.75)
     else:
-        raise NotImplementedError("got a non existing type")
+        raise NotImplementedError("got a non existing advancement type")
 
 def convertCompetitorCountToGroups(count,stations,event,text_log):
     expectedGroupNumber = ceil(count/stations)
@@ -226,19 +228,47 @@ def convertCompetitorCountToGroups(count,stations,event,text_log):
 
 def getSubSeqGroupCount(fixedCompetitors,scheduleInfo,text_log):
     if fixedCompetitors:
+        counts = {}
+        pending = set()
+
+        def competitorCount(round_id):
+            if round_id in counts:
+                return counts[round_id]
+            if round_id in pending:
+                raise ValueError(f"Circular participation source for {round_id}")
+            if round_id not in scheduleInfo.participationSources:
+                raise ValueError(f"Unknown participation source round: {round_id}")
+            pending.add(round_id)
+            source = scheduleInfo.participationSources[round_id]
+            if source['type'] == 'registrations':
+                count = scheduleInfo.registrationCounts[round_id.split('-')[0]]
+            elif source['type'] in ('round','linkedRounds'):
+                round_ids = [source['roundId']] if source['type'] == 'round' else source['roundIds']
+                if not round_ids:
+                    raise ValueError(f"Empty participation source for {round_id}")
+                if source['type'] == 'linkedRounds':
+                    # Linked rounds share entrants; summing their counts would count people twice.
+                    linked_sources = [scheduleInfo.participationSources[rid] for rid in round_ids]
+                    if any(linked != linked_sources[0] for linked in linked_sources[1:]):
+                        raise NotImplementedError(f"Linked rounds with different participation sources: {round_id}")
+                eligible = competitorCount(round_ids[0])
+                condition = source['resultCondition']
+                count = advancementCalculation(condition['type'],int(condition['value']),eligible,(round_id,),text_log)
+            else:
+                raise NotImplementedError(f"Unsupported participation source for {round_id}: {source['type']}")
+            pending.remove(round_id)
+            counts[round_id] = count
+            return count
+
         for event in scheduleInfo.entire:
-            if event[0][-1] == '2':
-                proceeding = advancementCalculation(scheduleInfo.advancements[event[0][:-1]][1][0],scheduleInfo.advancements[event[0][:-1]][1][1],len(scheduleInfo.eventCompetitors[event[0][:-1]]),event,text_log)
+            if event[0][-1] in ('2','3','4'):
+                proceeding = competitorCount(f"{event[0][:-1]}-r{event[0][-1]}")
                 scheduleInfo.subSeqAmountCompetitors[event[0]] = proceeding
-                scheduleInfo.subSeqGroupCount[event[0]] = convertCompetitorCountToGroups(proceeding,scheduleInfo.amountStations,event,text_log)
-            elif event[0][-1] == '3':
-                proceeding = advancementCalculation(scheduleInfo.advancements[event[0][:-1]][2][0],scheduleInfo.advancements[event[0][:-1]][2][1],scheduleInfo.subSeqAmountCompetitors[event[0][:-1]+'2'],event,text_log)
-                scheduleInfo.subSeqAmountCompetitors[event[0]] = proceeding
-                scheduleInfo.subSeqGroupCount[event[0]] = convertCompetitorCountToGroups(proceeding,scheduleInfo.amountStations, event,text_log)
-            elif event[0][-1] == '4':
-                proceeding = advancementCalculation(scheduleInfo.advancements[event[0][:-1]][3][0],scheduleInfo.advancements[event[0][:-1]][3][1],scheduleInfo.subSeqAmountCompetitors[event[0][:-1]+'3'],event,text_log)
-                scheduleInfo.subSeqAmountCompetitors[event[0]] = proceeding
-                scheduleInfo.subSeqGroupCount[event[0]] = convertCompetitorCountToGroups(proceeding,scheduleInfo.amountStations, event,text_log)
+                if event[0][-1] == '2' and event[0][:-1] in scheduleInfo.dualEvents:
+                    group_event = "-".join(scheduleInfo.combinedEvents) if event[0][:-1] in scheduleInfo.combinedEvents else event[0][:-1]
+                    scheduleInfo.subSeqGroupCount[event[0]] = len(scheduleInfo.groups[group_event])
+                else:
+                    scheduleInfo.subSeqGroupCount[event[0]] = convertCompetitorCountToGroups(proceeding,scheduleInfo.amountStations, event,text_log)
     else: # Waiting area
         raise NotImplementedError
 
@@ -256,6 +286,10 @@ def scheduleBasicInfo(data,personInfo,organizers,delegates,stations,stages,fixed
     # schedule.amountStations = stations
     schedule.name = data['id']
     schedule.longName = data['name']
+    schedule.registrationCounts = {
+        event['id']: sum(event['id'] in person.events for person in personInfo.values())
+        for event in data['events']
+    }
     already_there = set()
     timezone = pytz.timezone(data["schedule"]["venues"][0]["timezone"])
     tempFm = [] # not used for its purpose in the end
@@ -377,14 +411,29 @@ def scheduleBasicInfo(data,personInfo,organizers,delegates,stations,stages,fixed
 
     for event in data['events']:
         schedule.timelimits[event['rounds'][0]['id'].split('-')[0]] = (event['rounds'][0]['timeLimit'],event['rounds'][0]['cutoff'])
-        schedule.advancements[event['rounds'][0]['id'].split('-')[0]] = {}
-        for Round in event['rounds']:
-            advancement = Round['advancementCondition']
-            eventNRound = Round['id'].split('-')
-            if advancement: # has more rounds
-                schedule.advancements[eventNRound[0]][int(eventNRound[1][1])] = (advancement['type'],int(advancement['level']))
+        for idx, Round in enumerate(event['rounds']):
+            if Round.get('linkedRounds'):
+                if set(Round['linkedRounds']) != {f"{event['id']}-r1", f"{event['id']}-r2"}:
+                    raise NotImplementedError(f"Only linked first and second rounds are supported: {Round['id']}")
+                schedule.dualEvents.add(event['id'])
+            if 'participationRuleset' in Round:
+                ruleset = Round['participationRuleset']
+                if ruleset.get('reservedPlaces') is not None:
+                    raise NotImplementedError(f"Reserved places are not supported for {Round['id']}")
+                source = ruleset['participationSource']
+            elif idx == 0:
+                source = {'type':'registrations'}
             else:
-                schedule.advancements[eventNRound[0]][int(eventNRound[1][1])] = (None,0)
+                previous = event['rounds'][idx-1]
+                advancement = previous['advancementCondition']
+                if not advancement:
+                    raise ValueError(f"No advancement condition from {previous['id']} to {Round['id']}")
+                source = {
+                    'type':'round',
+                    'roundId':previous['id'],
+                    'resultCondition':{'type':advancement['type'],'value':advancement['level']}
+                }
+            schedule.participationSources[Round['id']] = source
     getSubSeqGroupCount(1,schedule,text_log)
     schedule.getSubSeqGroupTimes()
     if schedule.mbldCounter:

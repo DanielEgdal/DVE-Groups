@@ -55,27 +55,28 @@ def competitorBasicInfo(data,authorized=True):
                     competitor.dob = 'Redacted'
 
                 for eventData in person['personalBests']:
+                    best = int(eventData['value'])
                     if eventData['eventId'] not in ('333fm','444bf','333bf','555bf'):
                         if eventData['type'] == 'average':
-                            if int(eventData['best']) < 200 and debuff:
-                                temp = int(eventData['best'])*3
-                            elif int(eventData['best']) < 2000 and debuff:
-                                temp = int(eventData['best'])*2.3
+                            if best < 200 and debuff:
+                                temp = best*3
+                            elif best < 2000 and debuff:
+                                temp = best*2.3
                             elif debuff:
-                                temp = int(eventData['best'])*1.5
+                                temp = best*1.5
                             else:
-                                temp = int(eventData['best'])
+                                temp = best
                             competitor.prs[eventData['eventId']] = temp
                     else:
                         if eventData['type'] == 'single':
-                            if int(eventData['best']) < 200 and debuff:
-                                temp = int(eventData['best'])*3
-                            elif int(eventData['best']) < 2500 and debuff:
-                                temp = int(eventData['best'])*2
+                            if best < 200 and debuff:
+                                temp = best*3
+                            elif best < 2500 and debuff:
+                                temp = best*2
                             elif debuff:
-                                temp = int(eventData['best'])*1.5
+                                temp = best*1.5
                             else:
-                                temp = int(eventData['best'])
+                                temp = best
                             competitor.prs[eventData['eventId']] = temp
                 for event in person['registration']['eventIds']:
                     if event != '333fm':

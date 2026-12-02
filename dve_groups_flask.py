@@ -209,6 +209,18 @@ def existing_groups_flask(compid):
         else:
             return fail_string
     return fail_string
+
+@app.route("/comp/<compid>/clean",methods=['POST'])
+def clean_wcif_flask(compid):
+    escapedCompid = escape(compid)
+    if len(escapedCompid) <= 32:
+        pattern = re.compile(r"^[a-zA-Z\d]+$")
+        if pattern.match(escapedCompid):
+            if session['canAdminComp']:
+                wcif,statusCode =  getWcif(compid,session['token'])
+                io_string = clean_wcif(wcif,authorized=True,stages=1,token=session['token'])
+                return io_string
+    return 'not valid comp id or cannot admin comp'
     
 
 @app.route("/wcif-extensions/CompetitionConfig.json")

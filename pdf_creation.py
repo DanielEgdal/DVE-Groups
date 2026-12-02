@@ -68,8 +68,10 @@ def makePDFOverview(scheduleInfo):
     # for event1 in scheduleInfo.events:
     # 	event = event1[0]
     for activity in scheduleInfo.entire:
-        if activity[0][-1] == '1':
-            event = activity[0][:-1]
+        event, roundNumber = activity[0][:-1], activity[0][-1]
+        dual = any(part in scheduleInfo.dualEvents for part in event.split('-'))
+        if roundNumber == '1' or (roundNumber == '2' and event in scheduleInfo.dualEvents):
+            group_event = "-".join(scheduleInfo.combinedEvents) if event in scheduleInfo.combinedEvents else event
             if event[:4] == '333f':
                 pdf.set_font('DejaVub','',20)
                 pdf.cell(65,6,f'{activity[0][:-1]}',ln=True)
@@ -77,22 +79,23 @@ def makePDFOverview(scheduleInfo):
                 # Time duration
                 pdf.cell(65,6,f'{activity[1].time()}-{activity[2].time()}',ln=True)
                 continue
-            for group in scheduleInfo.groups[event]:
+            group_times = scheduleInfo.subSeqGroupTimes[activity[0]] if roundNumber == '2' else scheduleInfo.groupTimes[group_event]
+            for group in scheduleInfo.groups[group_event]:
                 pdf.set_font('DejaVub','',20)
-                pdf.cell(65,6,f'Runde 1 af {event}, gruppe {group}',ln=True) # Event and group
+                pdf.cell(65,6,f'Runde {roundNumber} af {event}, gruppe {group}' + (' (Dual)' if dual else ''),ln=True) # Event and group
                 pdf.set_font('DejaVu','',14)
                 # Time duration
-                pdf.cell(65,6,f'{scheduleInfo.groupTimes[event][group][0].time()}-{scheduleInfo.groupTimes[event][group][1].time()}',ln=True)
+                pdf.cell(65,6,f'{group_times[group][0].time()}-{group_times[group][1].time()}',ln=True)
                 pdf.set_font('DejaVub','',12)
                 pdf.cell(45,6,'Competitors')
                 pdf.cell(45,6,'Judges')
                 pdf.cell(45,6,'Scramblers')
                 pdf.cell(45,6,'Runners',ln=True)
-                competitors = scheduleInfo.groups[event][group]
-                if event in scheduleInfo.groupJudges:
-                    judges = scheduleInfo.groupJudges[event][group]
-                    scramblers = scheduleInfo.groupScramblers[event][group]
-                    runners = scheduleInfo.groupRunners[event][group]
+                competitors = scheduleInfo.groups[group_event][group]
+                if group_event in scheduleInfo.groupJudges:
+                    judges = scheduleInfo.groupJudges[group_event][group]
+                    scramblers = scheduleInfo.groupScramblers[group_event][group]
+                    runners = scheduleInfo.groupRunners[group_event][group]
                 else:
                     judges = []
                     scramblers = []
@@ -128,26 +131,26 @@ def makePDFOverview(scheduleInfo):
                 while i < len(competitors) or i < len(judges): # Print everyone
                     pdf.set_font('DejaVu','',8)
                     if len(competitors) > i and len(judges) > i and len(scramblers) > i and len(runners) > i: # Enough for now
-                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[event][group][competitors[i]]}') # HHHHH
+                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[group_event][group][competitors[i]]}') # HHHHH
                         pdf.cell(45,6,f'{shortenName(judges[i])}')
                         pdf.cell(45,6,f'{shortenName(scramblers[i])}')
                         pdf.cell(45,6,f'{shortenName(runners[i])}',ln=True)
                     elif len(judges) > i and len(scramblers) > i: # Enough judges and scramblers for now
-                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[event][group][competitors[i]]}')
+                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[group_event][group][competitors[i]]}')
                         pdf.cell(45,6,f'{shortenName(judges[i])}')
                         pdf.cell(45,6,f'{shortenName(scramblers[i])}',ln=True)
                     elif len(competitors) > i and len(judges) > i: # Enough judges and competitors for now
-                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[event][group][competitors[i]]}')
+                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[group_event][group][competitors[i]]}')
                         pdf.cell(45,6,f'{shortenName(judges[i])}',ln=True)
                     elif len(competitors) > i and len(scramblers) > i: # If there are more scramblers than judges
-                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[event][group][competitors[i]]}')
+                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[group_event][group][competitors[i]]}')
                         pdf.cell(45,9)
                         pdf.cell(45,6,f'{shortenName(scramblers[i])}',ln=True)
                     elif len(judges) > i: # only used in case there is 'bonus judge'
                         pdf.cell(45,6,f'-')
                         pdf.cell(45,6,f'{shortenName(judges[i])}',ln=True)
                     else: # Only competitors left
-                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[event][group][competitors[i]]}',ln=True)
+                        pdf.cell(45,6,f'{shortenName(competitors[i])}, {scheduleInfo.stationOveriew[group_event][group][competitors[i]]}',ln=True)
                     i+=1
         elif activity[0][-1] in ['2','3','4']:
             event,roundNumber = activity[0][:-1],activity[0][-1]
@@ -218,7 +221,7 @@ def writeHeaderCards(personInfo,personlist,progress,ln,pdf):
 
 def eventPatch(personInfo,personlist,progress,event,ln,pdf,mixed={}):
     translate = {'333':'3x3','222':'2x2','444':'4x4','555':'5x5','666':'6x6','777':'7x7',
-    '333oh':'3x3 OH','333fm':'333fm','333mbf':'Multi','333bf':'3BLD','minx':'Megaminx','pyram':'Pyraminx',
+    '333oh':'3x3 OH','333fm':'333fm','333mbf':'Multi','333bf':'3BLD','minx':'Megaminx','pyram':'Pyraminx','fto':'FTO',
     'skewb':'Skewb','clock':'Clock','555bf':'5BLD','444bf':'4BLD','sq1':'Square-1','333mbf1':'Multi A1','333mbf2':'Multi A2','333mbf3':'Multi A3'}
     pdf.set_font('DejaVu','',8.8)
     line_height = pdf.font_size *1.5

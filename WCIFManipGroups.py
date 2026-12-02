@@ -1,6 +1,6 @@
 from copy import deepcopy
 from competitors import Competitor, competitorBasicInfo
-from schedule import Schedule, scheduleBasicInfo,createDictRound,createDictGroup
+from schedule import Schedule, scheduleBasicInfo,createDictRound,createDictGroup,getSubSeqGroupCount
 from collections import defaultdict
 import io
 import json
@@ -27,26 +27,73 @@ def get_coming_comps(header,userid):
     return comps
 
 def getWcif(id,header):
-
-    wcif = requests.get(f"https://www.worldcubeassociation.org/api/v0/competitions/{id}/wcif",headers=header)
-    # assert wcif.status_code == 200
+    wcif = requests.get(f"https://api.worldcubeassociation.org/competitions/{id}/wcif/version/2.2",headers=header)
     return json.loads(wcif.content),wcif.status_code
 
 def getWCIFPublic(id):
-    wcif = requests.get(f"https://www.worldcubeassociation.org/api/v0/competitions/{id}/wcif/public")
+    wcif = requests.get(f"https://api.worldcubeassociation.org/competitions/{id}/wcif/version/2.2")
     return json.loads(wcif.content),wcif.status_code
 
 def postWcif(id,wcif,header,text_log):
-    r = requests.patch(f"https://www.worldcubeassociation.org/api/v0/competitions/{id}/wcif", json=wcif,headers=header)
+    r = requests.patch(f"https://api.worldcubeassociation.org/competitions/{id}/wcif", json=wcif,headers=header)
     text_log.write(f"Status code of post wcif: {r}. {r.content} \n")
 
 def doEntireWCIFPost(compid,data,people,schedule,header,text_log):
     updateScrambleCount(data,schedule)
-    cleanChildActivityWCIF(data,schedule)
+    cleanChildActivityWCIF(data)
     cleanAssignmentsWCIF(data)
     createChildActivityWCIF(data,schedule)
     enterPersonActivitiesWCIF(data,people,schedule)
+    mirrorDualRoundWCIF(data,schedule)
     postWcif(compid,data,header,text_log)
+
+def mirrorDualRoundWCIF(data,scheduleInfo):
+    if not scheduleInfo.dualEvents:
+        return
+
+    def allActivities(activities):
+        for activity in activities:
+            yield activity
+            yield from allActivities(activity['childActivities'])
+
+    activities = [
+        activity for venue in data['schedule']['venues']
+        for room in venue['rooms'] for activity in room['activities']
+    ]
+    next_id = max(activity['id'] for activity in allActivities(activities)) + 1
+    for event in sorted(scheduleInfo.dualEvents):
+        first = [activity for activity in activities if activity['activityCode'] == f'{event}-r1']
+        second = [activity for activity in activities if activity['activityCode'] == f'{event}-r2']
+        if len(first) != 1 or len(second) != 1:
+            raise ValueError(f"Dual rounds require exactly one scheduled activity per round: {event}")
+        first, second = first[0], second[0]
+        group_times = scheduleInfo.subSeqGroupTimes[event+'2']
+        if not first['childActivities'] or len(first['childActivities']) != len(group_times):
+            raise ValueError(f"Dual-round group counts do not match for {event}")
+        old_ids = {activity['id'] for activity in allActivities([second])}
+        second['childActivities'] = []
+        second['extensions'] = deepcopy(first['extensions'])
+        activity_ids = {}
+        for child in first['childActivities']:
+            if child['childActivities']:
+                raise NotImplementedError(f"Nested dual-round groups are not supported: {event}")
+            group = int(child['activityCode'].rsplit('-g',1)[1])
+            clone = deepcopy(child)
+            clone['id'] = next_id
+            next_id += 1
+            clone['activityCode'] = f'{event}-r2-g{group}'
+            clone['name'] = f"{second['name']}, Round 2 Group {group}"
+            start, end = group_times[group]
+            clone['startTime'] = start.tz_convert(pytz.utc).isoformat().replace('+00:00','Z')
+            clone['endTime'] = end.tz_convert(pytz.utc).isoformat().replace('+00:00','Z')
+            second['childActivities'].append(clone)
+            activity_ids[child['id']] = clone['id']
+        for person in data['persons']:
+            person['assignments'] = [assignment for assignment in person['assignments'] if assignment['activityId'] not in old_ids]
+            person['assignments'].extend(
+                dict(assignment,activityId=activity_ids[assignment['activityId']])
+                for assignment in list(person['assignments']) if assignment['activityId'] in activity_ids
+            )
 
 def updateScrambleCount(data,scheduleInfo): 
     for idx,event in enumerate(data['events']): 
@@ -63,12 +110,11 @@ def updateScrambleCount(data,scheduleInfo):
                 scrambleSetCount = scheduleInfo.subSeqGroupCount[event['id']+roundNumber]
                 data['events'][idx]['rounds'][rid]['scrambleSetCount'] = scrambleSetCount
 
-def cleanChildActivityWCIF(data,scheduleInfo):
+def cleanChildActivityWCIF(data):
     for vid, venue in enumerate(data['schedule']['venues']):
         for rid,room in enumerate(venue['rooms']):
             for aid,activity in enumerate(room['activities']):
                 eventSplit = activity['activityCode'].split('-')
-                # if eventSplit[1][-1] == '1' and eventSplit[0] in scheduleInfo.groupTimes: # just for r1
                 data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'] = []
                 data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['extensions'] = []
 
@@ -126,31 +172,9 @@ def createChildActivityWCIF(data,scheduleInfo):
                         endTime = str(scheduleInfo.groupTimes[eventt][groupNum][1].tz_convert(pytz.utc).to_datetime64()).split('.')[0]+'Z'
                         data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][gid]['startTime'] = startTime
                         data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][gid]['endTime'] = endTime
-                # elif eventSplit[0]+eventSplit[1][-1] in scheduleInfo.subSeqGroupCount: # subsequent round extension for groupifier
-                # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['extensions'].append(deepcopy(extensionTemplate))
-                # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['extensions'][0]['data']['groups'] = scheduleInfo.subSeqGroupCount[eventSplit[0]+eventSplit[1][-1]]
-                    # for groupNum in range(1,scheduleInfo.subSeqGroupCount[eventSplit[0]+eventSplit[1][-1]]+1):
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'].append(deepcopy(childTemplate))
-                        
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][groupNum-1]['id'] = childIdCounter
-                    # 	# scheduleInfo.childActivityMapping[eventSplit[0]][groupNum] =childIdCounter # not fixed for subseq
-                    # 	childIdCounter += 1
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][groupNum-1]['name'] = f"{data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['name']}, Round {eventSplit[1][-1]} Group {groupNum}"
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][groupNum-1]['activityCode'] = f"{data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['activityCode']}-g{groupNum}"
-                        
-                    # 	startTime = str(scheduleInfo.subSeqGroupTimes[eventSplit[0]+eventSplit[1][-1]][groupNum][0].tz_convert(pytz.utc).to_datetime64()).split('.')[0]+'Z'
-                    # 	endTime = str(scheduleInfo.subSeqGroupTimes[eventSplit[0]+eventSplit[1][-1]][groupNum][1].tz_convert(pytz.utc).to_datetime64()).split('.')[0]+'Z'
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][groupNum-1]['startTime'] = startTime
-                    # 	data['schedule']['venues'][vid]['rooms'][rid]['activities'][aid]['childActivities'][groupNum-1]['endTime'] = endTime
                 else:
                     pass
         data['schedule']['venues'][vid]['rooms'][rid]['extensions'] = [{"id":"groupifier.RoomConfig","specUrl":"https://groupifier.jonatanklosko.com/wcif-extensions/RoomConfig.json","data":{"stations":scheduleInfo.amountStations}}]
-    # data['extensions'] = [{"id":"dve.CompetitionConfig",
-    # "specUrl":"https://tools.danskspeedcubingforening.com/wcif-extensions/CompetitionConfig.json",
-    # "data":{"localNamesFirst":False,"scorecardsBackgroundUrl":"","competitorsSortingRule":"balanced",
-    # "noTasksForNewcomers":False,"tasksForOwnEventsOnly":True,
-    # "noRunningForForeigners":True,"printStations":False,
-    # "scorecardPaperSize":"a4"}}]
     data['extensions'] = [{"id":"dve.CompetitionConfig",
     "specUrl":"https://tools.danskspeedcubingforening.com/wcif-extensions/CompetitionConfig.json",
     "data":{'stations':scheduleInfo.amountStations}}]
@@ -172,19 +196,7 @@ def enterPersonActivitiesWCIF(data,personInfo,scheduleInfo):
                         data['persons'][pid]['assignments'].append(deepcopy(assignmentTemplate))
                         if type(assignment) == int:
                             data['persons'][pid]['assignments'][depth]['activityId'] = scheduleInfo.childActivityMapping[event][assignment]
-                            # if scheduleInfo.maxAmountGroups > 3:
-                            # 	if len(scheduleInfo.groups[event]) > 3:
-                            # 		data['persons'][pid]['assignments'][depth]['assignmentCode'] = "staff-seatedJudge"
-                            # 		# Don't tell the judge where to sit by commenting the below line out
-                            # 		# data['persons'][pid]['assignments'][depth]['stationNumber'] = scheduleInfo.judgeStationOveriew[event][assignment][person['name']]
-                            # 	else:
-                            # 		data['persons'][pid]['assignments'][depth]['assignmentCode'] = "staff-runningJudge"
-                            # else:
                             data['persons'][pid]['assignments'][depth]['assignmentCode'] = "staff-judge"
-                            # data['persons'][pid]['assignments'].append(deepcopy(assignmentTemplate))
-                            # depth+=1
-                            # data['persons'][pid]['assignments'][depth]['activityId'] = scheduleInfo.childActivityMapping[event][assignment]
-                            # data['persons'][pid]['assignments'][depth]['assignmentCode'] = "staff-runner"
                         else:
                             assignment = assignment[1:]
                             if assignment[0] == 'S':
@@ -203,15 +215,22 @@ def readExistingAssignments(wcif,authorized):
 
     ids_to_group = {}
     group_to_id = {}
+    seen_events = set()
+    dual_assignment_ids = set()
     for venue in wcif['schedule']['venues']:
         for room in venue['rooms']:
             for activity in room['activities']:
                 activity_split = activity['activityCode'].split('-')
+                if activity['activityCode'] == f'{activity_split[0]}-r2' and activity_split[0] in schedule.dualEvents:
+                    dual_assignment_ids.update(child['id'] for child in activity['childActivities'])
                 # print(activity_split[1][1:])
                 if len(activity_split) >= 2 and activity_split[1][1:] == '1':
                     event = activity_split[0]
                     if event == '333mbf':
                         event = '333mbf1'
+                    if activity['childActivities'] and event not in seen_events:
+                        createDictRound(schedule,event)
+                        seen_events.add(event)
                     for child in activity['childActivities']:
                         activity_id = child['id']
                         group_activity_split = child['activityCode'].split('-')
@@ -223,6 +242,8 @@ def readExistingAssignments(wcif,authorized):
                         if group not in schedule.groups[event]:
                             createDictGroup(schedule,event,group)
     schedule.getIndividualGroupTimes()
+    getSubSeqGroupCount(1,schedule,io.StringIO())
+    schedule.getSubSeqGroupTimes()
     max_station = 0
     # person_activities = {}
     # person_to_id = {}
@@ -234,6 +255,8 @@ def readExistingAssignments(wcif,authorized):
             # person_activities[person['name']] = {}
             # person_to_id[person['name']] = person['registrantId']
             for activity in person['assignments']:
+                if activity['activityId'] in dual_assignment_ids:
+                    continue
                 try:
                     event, group = ids_to_group[activity['activityId']]
                     if event == '333mbf':
@@ -285,5 +308,6 @@ def readExistingAssignments(wcif,authorized):
                     print('did wcif update')
                     wcif['persons'][pid]['assignments'][aid]['stationNumber'] = to_patch[person['name']][assignment['activityId']]
                     # print(person['name'],assignment['activityId'],to_patch[person['name']][assignment['activityId']])
+        mirrorDualRoundWCIF(wcif,schedule)
     
     return people, schedule, max_station, requires_patch
